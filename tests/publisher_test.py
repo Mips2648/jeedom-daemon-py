@@ -4,7 +4,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from aioresponses import aioresponses
 
-from jeedomdaemon.aio_connector import Publisher
+from jeedomdaemon.publisher import Publisher
 
 
 class TestPublisher():

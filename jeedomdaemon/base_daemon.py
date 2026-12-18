@@ -12,12 +12,14 @@ import os
 import sys
 import asyncio
 import functools
-from typing import Callable, Awaitable
+from typing import Any, Awaitable, Callable
 
 from .version import VERSION
 from .utils import Utils
-from .aio_connector import Publisher, Listener
+from .publisher import Publisher
 from .base_config import BaseConfig
+from .bootstrap import fetch_bootstrap
+from .listener import Listener
 
 
 class BaseDaemon:
@@ -38,13 +40,16 @@ class BaseDaemon:
                 pass
 
 
-            async def on_message(self, message: list):
+            async def on_message(self, message: dict):
+                # what you return, if anything, is sent back to your php code
                 pass
 
             async def on_stop(self):
                 # if you don't have specific action to do on stop, do not create this method
                 pass
         ```
+
+    Your daemon listens for the messages of your php code on a Unix socket (`--socket`) or on a TCP socket (`--socketport`).
 
     To send feedback to Jeedom you have 4 possibilities depending your use case.
     If you are in an async method:
@@ -57,15 +62,15 @@ class BaseDaemon:
     """
 
     def __init__(self,
-                 config: BaseConfig = BaseConfig(),
+                 config: BaseConfig | None = None,
                  on_start_cb: Callable[..., Awaitable[None]] | None = None,
-                 on_message_cb: Callable[[list], Awaitable[None]] | None = None,
+                 on_message_cb: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
                  on_stop_cb: Callable[..., Awaitable[None]] | None = None,
                  ) -> None:
-        self._config = config
+        self._config: BaseConfig = config if config is not None else BaseConfig()
         self._config.parse()
         self.__listen_task: asyncio.Task[None] | None = None
-        self._loop: asyncio.AbstractEventLoop = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._publisher: Publisher | None = None
         self._logger = logging.getLogger(__name__)
         self.__log_level = Utils.convert_log_level(self._config.log_level)
@@ -76,16 +81,16 @@ class BaseDaemon:
         Utils.init_logger(self._config.log_level)
         logging.getLogger('asyncio').setLevel(logging.WARNING)
 
-    def set_logger_log_level(self, logger_name: str):
+    def set_logger_log_level(self, logger_name: str) -> None:
         """ Helper function to set the log level to the given logger"""
         logging.getLogger(logger_name).setLevel(self.log_level)
 
     @property
-    def log_level(self):
+    def log_level(self) -> int:
         """ Returns the log level"""
         return self.__log_level
 
-    def run(self):
+    def run(self) -> None:
         """Start the main loop of the daemon."""
         try:
             self._logger.info('Starting daemon (lib version %s) with log level: %s', VERSION, self._config.log_level)
@@ -109,12 +114,28 @@ class BaseDaemon:
             sys.stdout.flush()
             sys.exit(0)
 
-    async def __run(self):
-        if not (1024 <= self._config.socket_port <= 65535):
-            raise ValueError(f"Invalid socket port: {self._config.socket_port}. Port must be between 1024 and 65535 (inclusive)")
+    async def __bootstrap(self) -> None:
+        """Get the configuration (api key, user, password...) from Jeedom if the daemon has been started with a token."""
+        if not self._config.token:
+            return
 
+        if not self._config.callback_url:
+            raise ValueError("Missing callback url: --callback is required to get the configuration from Jeedom")
+
+        data = await fetch_bootstrap(self._config.callback_url, self._config.token)
+        self._config.apply_bootstrap(data)
+        self._logger.info('Configuration received from Jeedom')
+
+    async def __run(self) -> None:
         self._loop = asyncio.get_running_loop()
-        self.__listen_task = Listener.create_listen_task(self._config.socket_host, self._config.socket_port, self.__on_socket_message)
+
+        await self.__bootstrap()
+        self._config.validate()
+
+        listener = Listener(self.__on_socket_message, self._config.api_key,
+                            socket_path=self._config.socket_path or None,
+                            host=self._config.socket_host, port=self._config.socket_port)
+        self.__listen_task = listener.create_listen_task()
 
         async with Publisher(self._config.callback_url, self._config.api_key, self._config.cycle,
                              self._config.max_changes_per_cycle, self._config.max_payload_size) as self._publisher:
@@ -135,7 +156,7 @@ class BaseDaemon:
 
             await self.__listen_task
 
-    async def stop(self):
+    async def stop(self) -> None:
         """Stop the daemon and cancel all running tasks."""
 
         if self.__on_stop_cb is not None:
@@ -153,35 +174,30 @@ class BaseDaemon:
         except BaseException as e:
             self._logger.warning("Some exception occurred during cancellation: %s", e)
 
-    def __ask_exit(self, sig):
+    def __ask_exit(self, sig: int) -> None:
         self._logger.info("Signal %i caught, exiting...", sig)
         asyncio.create_task(self.stop())
 
-    async def __add_signal_handler(self):
+    async def __add_signal_handler(self) -> None:
         self._loop.add_signal_handler(signal.SIGINT, functools.partial(self.__ask_exit, signal.SIGINT))
         self._loop.add_signal_handler(signal.SIGTERM, functools.partial(self.__ask_exit, signal.SIGTERM))
 
-    async def __on_socket_message(self, message):
-        if 'apikey' not in message or message['apikey'] != self._config.api_key:
-            self._logger.error('Invalid or no apikey in message: %s', message)
-            return
-        try:
-            if self.__on_message_cb is not None:
-                await self.__on_message_cb(message)
-            else:
-                self._logger.warning('Message received on socket but no callback defined')
+    async def __on_socket_message(self, message: dict[str, Any]) -> Any:
+        """Called by the listener once the api key of the message has been checked (and removed from it)."""
+        if self.__on_message_cb is None:
+            self._logger.warning('Message received on socket but no callback defined')
+            return None
 
-        except Exception as e:
-            self._logger.error('Send command to daemon error: %s', e)
+        return await self.__on_message_cb(message)
 
-    async def send_to_jeedom(self, payload):
+    async def send_to_jeedom(self, payload: dict[str, Any]) -> bool:
         """
         Will send the payload provided.
         returns true if successful or false otherwise
         """
         return await self._publisher.send_to_jeedom(payload)
 
-    def create_task_send_to_jeedom(self, payload):
+    def create_task_send_to_jeedom(self, payload: dict[str, Any]) -> None:
         """Create a task to send the given payload to Jeedom asynchronously.
 
         Args:
@@ -189,7 +205,7 @@ class BaseDaemon:
         """
         self._loop.create_task(self._publisher.send_to_jeedom(payload))
 
-    async def add_change(self, key: str, value):
+    async def add_change(self, key: str, value: Any) -> None:
         """Add a key/value pair to the payload of the next cycle.
 
         Args:
@@ -198,7 +214,7 @@ class BaseDaemon:
         """
         await self._publisher.add_change(key, value)
 
-    def create_task_add_change(self, key: str, value):
+    def create_task_add_change(self, key: str, value: Any) -> None:
         """Create a task to add a key/value pair to the payload of the next cycle asynchronously.
 
         Args:

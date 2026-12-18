@@ -1,61 +1,16 @@
-"""Module providing Listener and Publisher classes for your daemon.
+"""Module providing the Publisher class for your daemon.
 
-This module defines asynchronous classes for socket communication and HTTP publishing
-to interact with Jeedom.
+This module defines the asynchronous class used to push information to Jeedom over HTTP.
 """
 
 import datetime
 import logging
 import json
 import asyncio
-from typing import Callable, Awaitable
 import aiohttp
 
 DEFAULT_MAX_CHANGES_PER_CYCLE = 5000
 DEFAULT_MAX_PAYLOAD_SIZE = 512 * 1024
-
-
-class Listener():
-    """
-    This class allows to create an asyncio task that will open a socket server and listen to it until the task is canceled.
-    `on_message` callback will be called with the message as a list as argument
-    """
-    def __new__(cls, *args, **kwargs):
-        if not hasattr(cls, 'instance'):
-            cls.instance = super().__new__(cls)
-        return cls.instance
-
-    def __init__(self, socket_host: str, socket_port: int, on_message_cb: Callable[[list], Awaitable[None]]) -> None:
-        self._socket_host = socket_host
-        self._socket_port = socket_port
-        self._on_message_cb = on_message_cb
-        self._logger = logging.getLogger(__name__)
-
-    @staticmethod
-    def create_listen_task(socket_host: str, socket_port: int, on_message_cb: Callable[[list], Awaitable[None]]):
-        """ Helper function to create the listen task"""
-        listener = Listener(socket_host, socket_port, on_message_cb)
-        return asyncio.create_task(listener.listen())
-
-    async def listen(self):
-        """ listen function, a task should be made out of it. Don't use this function directly but use `create_listen_task()` instead"""
-        try:
-            server = await asyncio.start_server(self.__handle_read, self._socket_host, port=self._socket_port)
-
-            async with server:
-                self._logger.info('Listening on %s:%s', self._socket_host, self._socket_port)
-                await server.serve_forever()
-        except asyncio.CancelledError:
-            self._logger.info("Listening cancelled")
-
-    async def __handle_read(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        self._logger.debug("Received new message on socket")
-        data = await reader.read()
-        message = data.decode()
-        writer.close()
-        self._logger.debug("Close connection")
-        await writer.wait_closed()
-        await self._on_message_cb(json.loads(message))
 
 
 class Publisher():
