@@ -183,7 +183,7 @@ The returned value must be JSON serializable, and be returned quickly if your ph
 
 * **Listening**: the daemon can listen on a Unix socket (`--socket`) in addition to the TCP socket (`--socketport`), which still works as before.
 * **Secrets**: `--token` is new, `--apikey` is not mandatory anymore. A daemon started the v2 way keeps working.
-* **`on_message`**: it receives a `dict` without the `apikey`, and what it returns is now sent back to php (only with a unix socket).
+* **`on_message`**: it receives a `dict` without the `apikey`, and what it returns is now sent back to php.
 * **API key check**: it is now done in the `Listener`. A message with an invalid key is no longer written to the log, as it could contain secrets.
 * **`BaseDaemon(config=...)`**: the default config is now created for each daemon, not once at import.
 * **`BaseConfig`**: new `socket_path`, `token`, `apply_bootstrap()` and `validate()`; `callback_url` and `api_key` are empty strings, not `'None'`, when they are not given.
