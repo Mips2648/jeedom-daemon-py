@@ -12,12 +12,16 @@ import hmac
 import json
 import logging
 import os
+import socket
 from typing import Any, Awaitable, Callable
 
 MessageCallback = Callable[[dict[str, Any]], Awaitable[Any]]
 
 READ_TIMEOUT = 10.0
 """Maximum time, in seconds, to receive a complete message."""
+
+MAX_MESSAGE_SIZE = 1024 * 1024
+"""Maximum size, in bytes, of a message; a bigger message is rejected."""
 
 SOCKET_PERMISSIONS_MASK = 0o117
 """umask used while creating the Unix socket, so that it is accessible by its owner and group only (mode 660)."""
@@ -26,7 +30,7 @@ SOCKET_PERMISSIONS_MASK = 0o117
 class Listener:
     """Server receiving the messages of your php code until the listen task is canceled.
 
-    Protocol: one JSON object per connection, read until the end of the stream.
+    Protocol: one JSON object per connection, read until the end of the stream, of at most `MAX_MESSAGE_SIZE` bytes.
     The message must contain the `apikey` of the plugin; it is checked here and removed from the message
     before `on_message_cb` is called with it.
 
@@ -75,11 +79,18 @@ class Listener:
             os.makedirs(directory, exist_ok=True)
         self.__remove_socket_file()  # left by a daemon that did not stop properly
 
-        previous_mask = os.umask(SOCKET_PERMISSIONS_MASK)  # the socket is created with the right mode, never more open
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            return await asyncio.start_unix_server(self.__handle, path=self._socket_path)
-        finally:
-            os.umask(previous_mask)
+            # the umask is process wide: it is restored before any await, so no other task creates a file with it
+            previous_mask = os.umask(SOCKET_PERMISSIONS_MASK)  # the socket is created with the right mode, never more open
+            try:
+                sock.bind(self._socket_path)
+            finally:
+                os.umask(previous_mask)
+            return await asyncio.start_unix_server(self.__handle, sock=sock)
+        except BaseException:
+            sock.close()
+            raise
 
     def __remove_socket_file(self) -> None:
         if self._socket_path:
@@ -90,7 +101,7 @@ class Listener:
         self._logger.debug("Received new connection")
         response: dict[str, Any] = {'status': 'error'}
         try:
-            raw = await asyncio.wait_for(reader.read(), timeout=READ_TIMEOUT)
+            raw = await asyncio.wait_for(self.__read_message(reader), timeout=READ_TIMEOUT)
             message = json.loads(raw)
             if not isinstance(message, dict):
                 raise ValueError('message must be a JSON object')
@@ -113,6 +124,16 @@ class Listener:
             response['error'] = 'internal error'
 
         await self.__reply(writer, response)
+
+    @staticmethod
+    async def __read_message(reader: asyncio.StreamReader) -> bytes:
+        """Read until the end of the stream, without ever holding more than `MAX_MESSAGE_SIZE` bytes."""
+        data = bytearray()
+        while chunk := await reader.read(65536):
+            data += chunk
+            if len(data) > MAX_MESSAGE_SIZE:
+                raise ValueError(f'message bigger than {MAX_MESSAGE_SIZE} bytes')
+        return bytes(data)
 
     async def __reply(self, writer: asyncio.StreamWriter, response: dict[str, Any]) -> None:
         try:

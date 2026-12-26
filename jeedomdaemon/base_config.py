@@ -103,14 +103,16 @@ class BaseConfig():
             setattr(self._args, name, value)
 
     def validate(self) -> None:
-        """Check that the configuration is usable, it will be done for you at daemon start, once the bootstrap is done.
+        """Check that the configuration is usable, it will be done for you at daemon start, before the bootstrap.
+
+        Only the command line is checked: the bootstrap cannot change these settings, and it gives the api key.
 
         Raises:
             ValueError: if the configuration is incomplete or inconsistent.
         """
         if not self.callback_url:
             raise ValueError("Missing callback url: --callback is required")
-        if not self.api_key:
+        if not self.token and not self.api_key:
             raise ValueError("Missing API key: give --token to get it from Jeedom (or --apikey)")
         if self.socket_path:
             if self.socket_port:

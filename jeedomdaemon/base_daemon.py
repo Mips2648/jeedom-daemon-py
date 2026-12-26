@@ -91,13 +91,18 @@ class BaseDaemon:
         return self.__log_level
 
     def run(self) -> None:
-        """Start the main loop of the daemon."""
+        """Start the main loop of the daemon.
+
+        Exits with code 0 when the daemon is stopped, 1 if it could not start or failed.
+        """
+        exit_code = 0
         try:
             self._logger.info('Starting daemon (lib version %s) with log level: %s', VERSION, self._config.log_level)
             Utils.write_pid(str(self._config.pid_filename))
 
             asyncio.run(self.__run())
         except Exception as ex:
+            exit_code = 1
             exception_type, exception_object, exception_traceback = sys.exc_info()
             filename = exception_traceback.tb_frame.f_code.co_filename
             line_number = exception_traceback.tb_lineno
@@ -110,17 +115,14 @@ class BaseDaemon:
             except:  # noqa: E722
                 pass
 
-            self._logger.debug("Exit 0")
+            self._logger.debug("Exit %d", exit_code)
             sys.stdout.flush()
-            sys.exit(0)
+            sys.exit(exit_code)
 
     async def __bootstrap(self) -> None:
         """Get the configuration (api key, user, password...) from Jeedom if the daemon has been started with a token."""
         if not self._config.token:
             return
-
-        if not self._config.callback_url:
-            raise ValueError("Missing callback url: --callback is required to get the configuration from Jeedom")
 
         data = await fetch_bootstrap(self._config.callback_url, self._config.token)
         self._config.apply_bootstrap(data)
@@ -129,8 +131,8 @@ class BaseDaemon:
     async def __run(self) -> None:
         self._loop = asyncio.get_running_loop()
 
+        self._config.validate()  # before the bootstrap, so that a wrong command line does not consume the token
         await self.__bootstrap()
-        self._config.validate()
 
         listener = Listener(self.__on_socket_message, self._config.api_key,
                             socket_path=self._config.socket_path or None,
@@ -140,39 +142,42 @@ class BaseDaemon:
         async with Publisher(self._config.callback_url, self._config.api_key, self._config.cycle,
                              self._config.max_changes_per_cycle, self._config.max_payload_size) as self._publisher:
             if not await self._publisher.test_callback():
-                return
+                raise RuntimeError("Jeedom cannot be reached with the callback url")
 
             if self.__on_start_cb is not None and asyncio.iscoroutinefunction(self.__on_start_cb):
                 try:
                     await self.__on_start_cb()
-                except BaseException as e:
-                    self._logger.warning("Exception occurred when calling on_start_cb: %s", e)
-                    return
+                except Exception as e:
+                    raise RuntimeError(f"Exception occurred when calling on_start_cb: {e!r}") from e
 
             self._publisher.create_send_task()
 
             await self.__add_signal_handler()
             await asyncio.sleep(1)  # allow  all tasks to start
 
-            await self.__listen_task
+            await self.__listen_task  # ends when stop() cancels it
+            await self.__cancel_other_tasks()  # while the publisher is still open
 
     async def stop(self) -> None:
-        """Stop the daemon and cancel all running tasks."""
+        """Stop the daemon: on_stop_cb is called, then all running tasks are canceled."""
 
         if self.__on_stop_cb is not None:
             try:
                 await self.__on_stop_cb()
-            except BaseException as e:
+            except Exception as e:
                 self._logger.warning("Exception occurred when calling on_stop_cb: %s", e)
 
+        if self.__listen_task is not None:
+            self.__listen_task.cancel()
+
+    async def __cancel_other_tasks(self) -> None:
         tasks = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
         self._logger.info("Cancelling %i tasks", len(tasks))
         for task in tasks:
             task.cancel()
-        try:
-            asyncio.gather(*tasks, return_exceptions=True)
-        except BaseException as e:
-            self._logger.warning("Some exception occurred during cancellation: %s", e)
+        for result in await asyncio.gather(*tasks, return_exceptions=True):
+            if isinstance(result, Exception):
+                self._logger.warning("Some exception occurred during cancellation: %s", result)
 
     def __ask_exit(self, sig: int) -> None:
         self._logger.info("Signal %i caught, exiting...", sig)

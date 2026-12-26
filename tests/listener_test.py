@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable
 
 import pytest
 
+from jeedomdaemon import listener as listener_module
 from jeedomdaemon.listener import Listener
 
 API_KEY = 'cnysltyql'
@@ -194,3 +195,20 @@ class TestListener():
 
         assert asyncio.run(scenario()) == {'status': 'ok', 'result': 'done'}
         assert self._received == [{'action': 'ping'}]
+
+    def test_message_too_big(self, monkeypatch):
+        """Tests that a message bigger than the limit is rejected and never handled"""
+        monkeypatch.setattr(listener_module, 'MAX_MESSAGE_SIZE', 50)
+        port = free_port()
+
+        async def scenario():
+            listener = Listener(self._on_message, API_KEY, host='127.0.0.1', port=port)
+
+            def connect():
+                return asyncio.open_connection('127.0.0.1', port)
+
+            async with running(listener, connect):
+                return await exchange(connect, {'apikey': API_KEY, 'action': 'x' * 100})
+
+        assert asyncio.run(scenario()) == {'status': 'error', 'error': 'bad request'}
+        assert self._received == []

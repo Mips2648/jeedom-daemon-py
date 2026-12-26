@@ -170,7 +170,7 @@ You can still give `--apikey` and your own arguments on the command line and no 
 
 ## Messages from your php code
 
-The messages are JSON objects, one per connection, which must contain the `apikey` of your plugin; the daemon checks it and removes it before calling `on_message` with the message as a `dict`.
+The messages are JSON objects, one per connection and at most 1 MB, which must contain the `apikey` of your plugin; the daemon checks it and removes it before calling `on_message` with the message as a `dict`.
 
 What `on_message` returns, if anything, is sent back to your php code as the answer:
 
@@ -187,6 +187,7 @@ The returned value must be JSON serializable, and be returned quickly if your ph
 * **API key check**: it is now done in the `Listener`. A message with an invalid key is no longer written to the log, as it could contain secrets.
 * **`BaseDaemon(config=...)`**: the default config is now created for each daemon, not once at import.
 * **`BaseConfig`**: new `socket_path`, `token`, `apply_bootstrap()` and `validate()`; `callback_url` and `api_key` are empty strings, not `'None'`, when they are not given.
+* **Exit code**: the daemon exits with code 1 when it cannot start (invalid configuration, bootstrap refused, Jeedom not reachable, exception in `on_start`) or fails, 0 only when it is stopped.
 * **`Listener`** moved from `jeedomdaemon.aio_connector` to `jeedomdaemon.listener`, its constructor changed and it is not a singleton anymore.
 
 ## What's next

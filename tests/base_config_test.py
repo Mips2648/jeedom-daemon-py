@@ -137,6 +137,14 @@ class TestBaseConfig(unittest.TestCase):
         config.parse(['--socket', '/tmp/daemon.sock', '--callback', 'http://localhost/path', '--apikey', 'cnysltyql'])
         config.validate()
 
+    def test_validate_with_token(self):
+        """
+        Tests that the api key is not needed on the command line when it will come from the bootstrap
+        """
+        config = BaseConfig()
+        config.parse(['--socket', '/tmp/daemon.sock', '--callback', 'http://localhost/path', '--token', 'abc'])
+        config.validate()
+
     def test_validate_tcp(self):
         config = BaseConfig()
         config.parse(['--socketport', '42000', '--callback', 'http://localhost/path', '--apikey', 'cnysltyql'])
