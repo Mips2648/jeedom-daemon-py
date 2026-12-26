@@ -111,6 +111,7 @@ Without additional work, your daemon will accept following argument when started
 * --callback - callback url to use by your daemon to send data to your php code
 * --token - one-time token to get the configuration of the daemon (api key, user, password...) from Jeedom, see [Secrets](#secrets)
 * --apikey - the API key use to valid communication; not needed when a token is given
+* --apikeytransport - how the API key is sent to your php code: `header` (default, in the `X-API-Key` header) or `url` (not recommended), see [API key sent to Jeedom](#api-key-sent-to-jeedom)
 * --pid - the pid filename
 * --cycle - a float value giving at which frequency the daemon should send requests to your PHP code, by default every 0.5s (max)
 * --maxchangespercycle - maximum number of changes (final keys) sent in a single request, by default 5000
@@ -159,7 +160,7 @@ At start-up the daemon sends this token to your callback url (`POST` with `{"boo
 
 * `apikey` is mandatory.
 * Every other key is the name of an argument, without the leading `--`, and is applied to your config as if it had been given on the command line (e.g. `user` for `--user`). Declare them with `add_argument` as usual, but don't make them `required` since they are not on the command line. The values keep the type of the JSON, no conversion is made.
-* The settings which tell how the daemon runs (`loglevel`, `socket`, `sockethost`, `socketport`, `callback`, `token` and `pid`) can only come from the command line and are ignored if Jeedom sends them.
+* The settings which tell how the daemon runs (`loglevel`, `socket`, `sockethost`, `socketport`, `callback`, `token`, `apikeytransport` and `pid`) can only come from the command line and are ignored if Jeedom sends them.
 
 The daemon does not start if Jeedom refuses the token, answers incorrectly or cannot be reached (it tries 3 times in that case).
 The token is valid once, so it is useless for anyone who reads it later.
@@ -167,6 +168,13 @@ The token is valid once, so it is useless for anyone who reads it later.
 The php side is provided by the [jeedom-tools](https://github.com/Mips2648/jeedom-tools) library: `launchDaemon()` and `handleDaemonBootstrapRequest()` of its daemon traits.
 
 You can still give `--apikey` and your own arguments on the command line and no `--token`: the daemon then starts without any exchange with Jeedom as with previous version.
+
+### API key sent to Jeedom
+
+Each request of the daemon to your callback url carries the API key of your plugin in the `X-API-Key` HTTP header. Your php code reads it with `$_SERVER['HTTP_X_API_KEY']`; note that `init('apikey')` does not read headers. The [jeedom-tools](https://github.com/Mips2648/jeedom-tools) library does it for you.
+
+Before v3 the API key was sent in the url (`?apikey=...`). To keep that behaviour, for example while your php code is not updated yet, start the daemon with `--apikeytransport url`.
+This is **not recommended**: urls, including the API key, are written in the access logs of the web server and can end up in other logs or in a support request. Use it only as a temporary step and update your php code to read the header.
 
 ## Messages from your php code
 
@@ -181,8 +189,9 @@ The returned value must be JSON serializable, and be returned quickly if your ph
 
 ## Migrating from v2 to v3
 
+* **API key sent to Jeedom (breaking)**: it is now sent in the `X-API-Key` header instead of the url, so your php callback must read it from the header (see [API key sent to Jeedom](#api-key-sent-to-jeedom)). Otherwise Jeedom rejects the requests of the daemon, which then does not start. `--apikeytransport url` restores the previous behaviour, but is not recommended.
 * **Listening**: the daemon can listen on a Unix socket (`--socket`) in addition to the TCP socket (`--socketport`), which still works as before.
-* **Secrets**: `--token` is new, `--apikey` is not mandatory anymore. A daemon started the v2 way keeps working.
+* **Secrets**: `--token` is new, `--apikey` is not mandatory anymore. The daemon can still be started with `--apikey` instead of `--token`.
 * **`on_message`**: it receives a `dict` without the `apikey`, and what it returns is now sent back to php.
 * **API key check**: it is now done in the `Listener`. A message with an invalid key is no longer written to the log, as it could contain secrets.
 * **`BaseDaemon(config=...)`**: the default config is now created for each daemon, not once at import.

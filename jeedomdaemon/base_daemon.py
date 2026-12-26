@@ -140,7 +140,8 @@ class BaseDaemon:
         self.__listen_task = listener.create_listen_task()
 
         async with Publisher(self._config.callback_url, self._config.api_key, self._config.cycle,
-                             self._config.max_changes_per_cycle, self._config.max_payload_size) as self._publisher:
+                             self._config.max_changes_per_cycle, self._config.max_payload_size,
+                             api_key_transport=self._config.api_key_transport) as self._publisher:
             if not await self._publisher.test_callback():
                 raise RuntimeError("Jeedom cannot be reached with the callback url")
 

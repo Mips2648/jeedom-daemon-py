@@ -10,9 +10,9 @@ import argparse
 import logging
 from typing import Any, Sequence
 
-from .publisher import DEFAULT_MAX_CHANGES_PER_CYCLE, DEFAULT_MAX_PAYLOAD_SIZE
+from .publisher import API_KEY_TRANSPORT_HEADER, API_KEY_TRANSPORTS, DEFAULT_MAX_CHANGES_PER_CYCLE, DEFAULT_MAX_PAYLOAD_SIZE
 
-BOOTSTRAP_RESERVED_KEYS = frozenset({'loglevel', 'socket', 'sockethost', 'socketport', 'callback', 'token', 'pid'})
+BOOTSTRAP_RESERVED_KEYS = frozenset({'loglevel', 'socket', 'sockethost', 'socketport', 'callback', 'token', 'pid', 'apikeytransport'})
 """Settings telling how the daemon runs: they cannot be changed by the configuration received from Jeedom during the bootstrap."""
 
 MIN_SOCKET_PORT = 1024
@@ -30,6 +30,7 @@ class BaseConfig():
     * --callback
     * --token
     * --apikey
+    * --apikeytransport
     * --pid
     * --cycle
     * --maxchangespercycle
@@ -61,6 +62,8 @@ class BaseConfig():
         self.add_argument("--callback", help="Jeedom callback url", type=str)
         self.add_argument("--token", help="One-time token to get the configuration of the daemon from Jeedom", type=str)
         self.add_argument("--apikey", help="Plugin API Key, not needed when a token is given", type=str)
+        self.add_argument("--apikeytransport", help="How the API key is sent to Jeedom: in a header (default) or in the url (not recommended)",
+                          type=str, choices=API_KEY_TRANSPORTS, default=API_KEY_TRANSPORT_HEADER)
         self.add_argument("--pid", help="daemon pid", type=str)
         self.add_argument("--cycle", help="cycle", type=float, default=0.5)
         self.add_argument("--maxchangespercycle", help="Maximum number of changes (leaves) sent in a single request", type=int, default=DEFAULT_MAX_CHANGES_PER_CYCLE)
@@ -159,6 +162,11 @@ class BaseConfig():
     def api_key(self) -> str:
         """Returns the api key, empty if not known yet."""
         return str(self._args.apikey or '')
+
+    @property
+    def api_key_transport(self) -> str:
+        """Returns how the api key is sent to Jeedom: `header` or `url`."""
+        return str(self._args.apikeytransport)
 
     @property
     def pid_filename(self) -> str:

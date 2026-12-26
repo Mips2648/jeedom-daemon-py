@@ -12,6 +12,13 @@ import aiohttp
 DEFAULT_MAX_CHANGES_PER_CYCLE = 5000
 DEFAULT_MAX_PAYLOAD_SIZE = 512 * 1024
 
+API_KEY_HEADER = 'X-API-Key'
+"""HTTP header carrying the api key of the plugin, with the default `header` transport."""
+
+API_KEY_TRANSPORT_HEADER = 'header'
+API_KEY_TRANSPORT_URL = 'url'
+API_KEY_TRANSPORTS = (API_KEY_TRANSPORT_HEADER, API_KEY_TRANSPORT_URL)
+
 
 class Publisher():
     """This class allows to push information to Jeedom.
@@ -20,16 +27,23 @@ class Publisher():
 
     For the "cycle" mode, a task must be created by calling `create_send_task`
 
+    The api key is sent in the `X-API-Key` header; with `api_key_transport='url'` it is sent in the url (`?apikey=...`)
+    as before v3, which is not recommended: urls are written in the access logs of the web server.
+
     Pending changes are stored flat (full key -> value) and are split in batches limited by both
     `max_changes_per_cycle` and `max_payload_size`; the nested structure expected by Jeedom is rebuilt at send time.
     """
 
     def __init__(self, callback_url: str, api_key: str, cycle: float = 0.5,
                  max_changes_per_cycle: int = DEFAULT_MAX_CHANGES_PER_CYCLE,
-                 max_payload_size: int = DEFAULT_MAX_PAYLOAD_SIZE) -> None:
+                 max_payload_size: int = DEFAULT_MAX_PAYLOAD_SIZE, *,
+                 api_key_transport: str = API_KEY_TRANSPORT_HEADER) -> None:
+        if api_key_transport not in API_KEY_TRANSPORTS:
+            raise ValueError(f"Invalid api key transport: {api_key_transport}. Use one of {', '.join(API_KEY_TRANSPORTS)}")
         self._jeedom_session = aiohttp.ClientSession()
         self._callback_url = callback_url
         self._api_key = api_key
+        self._api_key_transport = api_key_transport
         self._cycle = cycle if (cycle > 0 and cycle < 10) else 0.5
         self._max_changes_per_cycle = max_changes_per_cycle if max_changes_per_cycle > 0 else DEFAULT_MAX_CHANGES_PER_CYCLE
         self._max_payload_size = max_payload_size if max_payload_size > 0 else DEFAULT_MAX_PAYLOAD_SIZE
@@ -61,7 +75,7 @@ class Publisher():
     async def test_callback(self):
         """test_callback will return true if the communication with Jeedom is successful or false otherwise"""
         try:
-            async with self._jeedom_session.get(self._callback_url + '?test=1&apikey=' + self._api_key) as resp:
+            async with self._jeedom_session.get(self._callback_url, **self.__request_options({'test': '1'})) as resp:
                 if resp.status != 200:
                     self._logger.error("Please check your network configuration page: %s-%s", resp.status, resp.reason)
                     return False
@@ -69,6 +83,16 @@ class Publisher():
             self._logger.error('Callback error: %s. Please check your network configuration page', e)
             return False
         return True
+
+    def __request_options(self, params: dict | None = None) -> dict:
+        """Query parameters and headers of a request to Jeedom, with the api key where the transport puts it."""
+        params = dict(params or {})
+        headers = {}
+        if self._api_key_transport == API_KEY_TRANSPORT_URL:
+            params['apikey'] = self._api_key
+        else:
+            headers[API_KEY_HEADER] = self._api_key
+        return {'params': params, 'headers': headers}
 
     async def __send_task(self):
         self._logger.info("Send async started with a cycle of %ss", self._cycle)
@@ -183,7 +207,7 @@ class Publisher():
             self._logger.info('Payload is not JSON serializable. Use custom encoder.')
             payload = self.__encode_payload(payload)
         try:
-            async with self._jeedom_session.post(self._callback_url + '?apikey=' + self._api_key, json=payload) as resp:
+            async with self._jeedom_session.post(self._callback_url, json=payload, **self.__request_options()) as resp:
                 if resp.status != 200:
                     self._logger.error('Error on send request to jeedom, return %s-%s', resp.status, resp.reason)
                     return False

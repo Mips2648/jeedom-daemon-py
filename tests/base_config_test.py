@@ -132,6 +132,27 @@ class TestBaseConfig(unittest.TestCase):
         self.assertEqual(config.pid_filename, '123')
         self.assertEqual(config.log_level, 'error')
 
+    def test_api_key_transport(self):
+        """
+        Tests that the api key is sent in a header by default, and in the url only if asked
+        """
+        config = BaseConfig()
+        config.parse([])
+        self.assertEqual(config.api_key_transport, 'header')
+
+        config = BaseConfig()
+        config.parse(['--apikeytransport', 'url'])
+        self.assertEqual(config.api_key_transport, 'url')
+
+        config = BaseConfig()
+        with self.assertRaises(SystemExit):
+            config.parse(['--apikeytransport', 'cookie'])
+
+        config = BaseConfig()
+        config.parse(['--token', 'abc'])
+        config.apply_bootstrap({'apikey': 'cnysltyql', 'apikeytransport': 'url'})
+        self.assertEqual(config.api_key_transport, 'header')
+
     def test_validate_unix_socket(self):
         config = BaseConfig()
         config.parse(['--socket', '/tmp/daemon.sock', '--callback', 'http://localhost/path', '--apikey', 'cnysltyql'])
