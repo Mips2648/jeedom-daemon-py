@@ -4,7 +4,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from aioresponses import aioresponses
 
-from jeedomdaemon.aio_connector import Publisher
+from jeedomdaemon.publisher import Publisher
 
 
 class TestPublisher():
@@ -14,7 +14,7 @@ class TestPublisher():
         received = []
 
         async def handler(request: web.Request):
-            received.append((request.query.get('apikey'), await request.json()))
+            received.append((request.headers.get('X-API-Key'), request.query.get('apikey'), await request.json()))
             return web.Response(text='test')
 
         app = web.Application()
@@ -24,13 +24,52 @@ class TestPublisher():
                 resp = await pub.send_to_jeedom({'val': 51})
                 assert resp is True
 
-        assert received == [('cnysltyql', {'val': 51})]
+        assert received == [('cnysltyql', None, {'val': 51})]
+
+    @pytest.mark.asyncio
+    async def test_send_to_jeedom_api_key_in_url(self):
+        """The previous behaviour, not recommended, is still available"""
+        received = []
+
+        async def handler(request: web.Request):
+            received.append((request.headers.get('X-API-Key'), request.query.get('apikey'), await request.json()))
+            return web.Response(text='test')
+
+        app = web.Application()
+        app.router.add_post('/', handler)
+        async with TestServer(app) as server:
+            async with Publisher(str(server.make_url('/')), 'cnysltyql', api_key_transport='url') as pub:
+                assert await pub.send_to_jeedom({'val': 51}) is True
+
+        assert received == [(None, 'cnysltyql', {'val': 51})]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('transport, expected', [('header', ('cnysltyql', None)), ('url', (None, 'cnysltyql'))])
+    async def test_test_callback(self, transport, expected):
+        received = []
+
+        async def handler(request: web.Request):
+            received.append((request.query.get('test'), request.headers.get('X-API-Key'), request.query.get('apikey')))
+            return web.Response(text='')
+
+        app = web.Application()
+        app.router.add_get('/', handler)
+        async with TestServer(app) as server:
+            async with Publisher(str(server.make_url('/')), 'cnysltyql', api_key_transport=transport) as pub:
+                assert await pub.test_callback() is True
+
+        assert received == [('1', *expected)]
+
+    @pytest.mark.asyncio
+    async def test_invalid_api_key_transport(self):
+        with pytest.raises(ValueError):
+            Publisher('http://local/', 'cnysltyql', api_key_transport='cookie')
 
     @pytest.mark.asyncio
     async def test_send_to_jeedom_timeout(self):
         async with Publisher('http://local/', 'cnysltyql') as pub:
             with aioresponses() as mocked:
-                pattern = re.compile(r'^http://local/\?apikey=.*$')
+                pattern = re.compile(r'^http://local/$')
                 mocked.post(pattern, status=200, timeout=True)
                 resp = await pub.send_to_jeedom({})
                 assert resp is False

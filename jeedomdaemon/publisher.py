@@ -1,61 +1,23 @@
-"""Module providing Listener and Publisher classes for your daemon.
+"""Module providing the Publisher class for your daemon.
 
-This module defines asynchronous classes for socket communication and HTTP publishing
-to interact with Jeedom.
+This module defines the asynchronous class used to push information to Jeedom over HTTP.
 """
 
 import datetime
 import logging
 import json
 import asyncio
-from typing import Callable, Awaitable
 import aiohttp
 
 DEFAULT_MAX_CHANGES_PER_CYCLE = 5000
 DEFAULT_MAX_PAYLOAD_SIZE = 512 * 1024
 
+API_KEY_HEADER = 'X-API-Key'
+"""HTTP header carrying the api key of the plugin, with the default `header` transport."""
 
-class Listener():
-    """
-    This class allows to create an asyncio task that will open a socket server and listen to it until the task is canceled.
-    `on_message` callback will be called with the message as a list as argument
-    """
-    def __new__(cls, *args, **kwargs):
-        if not hasattr(cls, 'instance'):
-            cls.instance = super().__new__(cls)
-        return cls.instance
-
-    def __init__(self, socket_host: str, socket_port: int, on_message_cb: Callable[[list], Awaitable[None]]) -> None:
-        self._socket_host = socket_host
-        self._socket_port = socket_port
-        self._on_message_cb = on_message_cb
-        self._logger = logging.getLogger(__name__)
-
-    @staticmethod
-    def create_listen_task(socket_host: str, socket_port: int, on_message_cb: Callable[[list], Awaitable[None]]):
-        """ Helper function to create the listen task"""
-        listener = Listener(socket_host, socket_port, on_message_cb)
-        return asyncio.create_task(listener.listen())
-
-    async def listen(self):
-        """ listen function, a task should be made out of it. Don't use this function directly but use `create_listen_task()` instead"""
-        try:
-            server = await asyncio.start_server(self.__handle_read, self._socket_host, port=self._socket_port)
-
-            async with server:
-                self._logger.info('Listening on %s:%s', self._socket_host, self._socket_port)
-                await server.serve_forever()
-        except asyncio.CancelledError:
-            self._logger.info("Listening cancelled")
-
-    async def __handle_read(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        self._logger.debug("Received new message on socket")
-        data = await reader.read()
-        message = data.decode()
-        writer.close()
-        self._logger.debug("Close connection")
-        await writer.wait_closed()
-        await self._on_message_cb(json.loads(message))
+API_KEY_TRANSPORT_HEADER = 'header'
+API_KEY_TRANSPORT_URL = 'url'
+API_KEY_TRANSPORTS = (API_KEY_TRANSPORT_HEADER, API_KEY_TRANSPORT_URL)
 
 
 class Publisher():
@@ -65,16 +27,23 @@ class Publisher():
 
     For the "cycle" mode, a task must be created by calling `create_send_task`
 
+    The api key is sent in the `X-API-Key` header; with `api_key_transport='url'` it is sent in the url (`?apikey=...`)
+    as before v3, which is not recommended: urls are written in the access logs of the web server.
+
     Pending changes are stored flat (full key -> value) and are split in batches limited by both
     `max_changes_per_cycle` and `max_payload_size`; the nested structure expected by Jeedom is rebuilt at send time.
     """
 
     def __init__(self, callback_url: str, api_key: str, cycle: float = 0.5,
                  max_changes_per_cycle: int = DEFAULT_MAX_CHANGES_PER_CYCLE,
-                 max_payload_size: int = DEFAULT_MAX_PAYLOAD_SIZE) -> None:
+                 max_payload_size: int = DEFAULT_MAX_PAYLOAD_SIZE, *,
+                 api_key_transport: str = API_KEY_TRANSPORT_HEADER) -> None:
+        if api_key_transport not in API_KEY_TRANSPORTS:
+            raise ValueError(f"Invalid api key transport: {api_key_transport}. Use one of {', '.join(API_KEY_TRANSPORTS)}")
         self._jeedom_session = aiohttp.ClientSession()
         self._callback_url = callback_url
         self._api_key = api_key
+        self._api_key_transport = api_key_transport
         self._cycle = cycle if (cycle > 0 and cycle < 10) else 0.5
         self._max_changes_per_cycle = max_changes_per_cycle if max_changes_per_cycle > 0 else DEFAULT_MAX_CHANGES_PER_CYCLE
         self._max_payload_size = max_payload_size if max_payload_size > 0 else DEFAULT_MAX_PAYLOAD_SIZE
@@ -106,7 +75,7 @@ class Publisher():
     async def test_callback(self):
         """test_callback will return true if the communication with Jeedom is successful or false otherwise"""
         try:
-            async with self._jeedom_session.get(self._callback_url + '?test=1&apikey=' + self._api_key) as resp:
+            async with self._jeedom_session.get(self._callback_url, **self.__request_options({'test': '1'})) as resp:
                 if resp.status != 200:
                     self._logger.error("Please check your network configuration page: %s-%s", resp.status, resp.reason)
                     return False
@@ -114,6 +83,16 @@ class Publisher():
             self._logger.error('Callback error: %s. Please check your network configuration page', e)
             return False
         return True
+
+    def __request_options(self, params: dict | None = None) -> dict:
+        """Query parameters and headers of a request to Jeedom, with the api key where the transport puts it."""
+        params = dict(params or {})
+        headers = {}
+        if self._api_key_transport == API_KEY_TRANSPORT_URL:
+            params['apikey'] = self._api_key
+        else:
+            headers[API_KEY_HEADER] = self._api_key
+        return {'params': params, 'headers': headers}
 
     async def __send_task(self):
         self._logger.info("Send async started with a cycle of %ss", self._cycle)
@@ -228,7 +207,7 @@ class Publisher():
             self._logger.info('Payload is not JSON serializable. Use custom encoder.')
             payload = self.__encode_payload(payload)
         try:
-            async with self._jeedom_session.post(self._callback_url + '?apikey=' + self._api_key, json=payload) as resp:
+            async with self._jeedom_session.post(self._callback_url, json=payload, **self.__request_options()) as resp:
                 if resp.status != 200:
                     self._logger.error('Error on send request to jeedom, return %s-%s', resp.status, resp.reason)
                     return False
