@@ -132,6 +132,9 @@ class BaseDaemon:
         self._loop = asyncio.get_running_loop()
 
         self._config.validate()  # before the bootstrap, so that a wrong command line does not consume the token
+        if self._config.api_key:
+            self._logger.warning("DEPRECATED: the API key is given on the command line (--apikey), where every local user can read it. "
+                                 "Start the daemon with --token instead, so that it gets its configuration from Jeedom")
         await self.__bootstrap()
 
         listener = Listener(self.__on_socket_message, self._config.api_key,

@@ -134,15 +134,21 @@ class TestBaseConfig(unittest.TestCase):
 
     def test_api_key_transport(self):
         """
-        Tests that the api key is sent in a header by default, and in the url only if asked
+        Tests that the api key is sent in a header when it comes from the bootstrap, in the url when given with --apikey,
+        and that --apikeytransport has the priority
         """
-        config = BaseConfig()
-        config.parse([])
-        self.assertEqual(config.api_key_transport, 'header')
-
-        config = BaseConfig()
-        config.parse(['--apikeytransport', 'url'])
-        self.assertEqual(config.api_key_transport, 'url')
+        cases = [
+            (['--apikey', 'cnysltyql'], 'url'),
+            (['--token', 'abc'], 'header'),
+            (['--token', 'abc', '--apikey', 'cnysltyql'], 'header'),
+            (['--apikey', 'cnysltyql', '--apikeytransport', 'header'], 'header'),
+            (['--token', 'abc', '--apikeytransport', 'url'], 'url'),
+        ]
+        for args, expected in cases:
+            with self.subTest(args=args):
+                config = BaseConfig()
+                config.parse(args)
+                self.assertEqual(config.api_key_transport, expected)
 
         config = BaseConfig()
         with self.assertRaises(SystemExit):
