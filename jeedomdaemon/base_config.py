@@ -10,7 +10,7 @@ import argparse
 import logging
 from typing import Any, Sequence
 
-from .publisher import API_KEY_TRANSPORT_HEADER, API_KEY_TRANSPORTS, DEFAULT_MAX_CHANGES_PER_CYCLE, DEFAULT_MAX_PAYLOAD_SIZE
+from .publisher import API_KEY_TRANSPORT_HEADER, API_KEY_TRANSPORT_URL, API_KEY_TRANSPORTS, DEFAULT_MAX_CHANGES_PER_CYCLE, DEFAULT_MAX_PAYLOAD_SIZE
 
 BOOTSTRAP_RESERVED_KEYS = frozenset({'loglevel', 'socket', 'sockethost', 'socketport', 'callback', 'token', 'pid', 'apikeytransport'})
 """Settings telling how the daemon runs: they cannot be changed by the configuration received from Jeedom during the bootstrap."""
@@ -62,8 +62,9 @@ class BaseConfig():
         self.add_argument("--callback", help="Jeedom callback url", type=str)
         self.add_argument("--token", help="One-time token to get the configuration of the daemon from Jeedom", type=str)
         self.add_argument("--apikey", help="Plugin API Key, not needed when a token is given", type=str)
-        self.add_argument("--apikeytransport", help="How the API key is sent to Jeedom: in a header (default) or in the url (not recommended)",
-                          type=str, choices=API_KEY_TRANSPORTS, default=API_KEY_TRANSPORT_HEADER)
+        self.add_argument("--apikeytransport",
+                          help="How the API key is sent to Jeedom: in a header or in the url (not recommended); by default header with --token, url otherwise",
+                          type=str, choices=API_KEY_TRANSPORTS)
         self.add_argument("--pid", help="daemon pid", type=str)
         self.add_argument("--cycle", help="cycle", type=float, default=0.5)
         self.add_argument("--maxchangespercycle", help="Maximum number of changes (leaves) sent in a single request", type=int, default=DEFAULT_MAX_CHANGES_PER_CYCLE)
@@ -165,8 +166,14 @@ class BaseConfig():
 
     @property
     def api_key_transport(self) -> str:
-        """Returns how the api key is sent to Jeedom: `header` or `url`."""
-        return str(self._args.apikeytransport)
+        """Returns how the api key is sent to Jeedom: `header` or `url`.
+
+        Unless `--apikeytransport` is given: `header` when the api key comes from the bootstrap (`--token`),
+        `url` when it is given with `--apikey`, as before v3, so that the php code of existing plugins keeps working.
+        """
+        if self._args.apikeytransport:
+            return str(self._args.apikeytransport)
+        return API_KEY_TRANSPORT_HEADER if self.token else API_KEY_TRANSPORT_URL
 
     @property
     def pid_filename(self) -> str:

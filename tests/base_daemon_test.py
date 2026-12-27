@@ -91,6 +91,25 @@ class TestBaseDaemon():
         mock_fetch.assert_awaited_once_with('http://localhost/path', 'thetoken')
         mock_test_callback.assert_awaited_once()
         assert config.api_key == 'fromjeedom'
+        assert config.api_key_transport == 'header'
+
+    @pytest.mark.parametrize('args, deprecated', [(['--apikey', 'cnysltyql'], True), (['--token', 'thetoken'], False)])
+    @mock.patch("builtins.open", new_callable=mock.mock_open)
+    def test_base_daemon_api_key_on_command_line_is_deprecated(self, mock_open_method, args, deprecated):
+        """
+        Tests that a warning is logged at start when the api key is given on the command line
+        """
+        config = BaseConfig()
+        config.parse(['--socketport', '42001', '--callback', 'http://localhost/path', '--pid', '/tmp/test_daemon'] + args)
+        testdaemon = BaseDaemon(config)
+        logger = logging.getLogger('jeedomdaemon.base_daemon')
+        with pytest.raises(SystemExit):
+            with mock.patch('jeedomdaemon.base_daemon.fetch_bootstrap', new_callable=mock.AsyncMock, return_value={'apikey': 'fromjeedom'}), \
+                    mock.patch('jeedomdaemon.publisher.Publisher.test_callback', new_callable=mock.AsyncMock, return_value=False), \
+                    mock.patch.object(logger, 'warning') as mock_warning:
+                testdaemon.run()
+        warnings = [call.args[0] for call in mock_warning.call_args_list]
+        assert any(w.startswith('DEPRECATED') for w in warnings) is deprecated
 
     @mock.patch("builtins.open", new_callable=mock.mock_open)
     def test_base_daemon_bootstrap_failure(self, mock_open_method):
